@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pgp-search</title>
+<style>
+  :root {
+    --bg: #fafaf9; --panel: #ffffff; --text: #1c1917; --muted: #78716c; --line: #e7e5e4;
+    --accent: #1f6feb; --accent-soft: #e8f0fe; --code: #f5f5f4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c0a09; --panel: #1c1917; --text: #f5f5f4; --muted: #a8a29e; --line: #292524;
+      --accent: #58a6ff; --accent-soft: #10243f; --code: #141210;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 40px 16px 80px; }
+  h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); margin: 0 0 24px; font-size: 14px; }
+  form { display: grid; gap: 10px; }
+  input[type=search] { width: 100%; padding: 12px 14px; font: inherit; font-size: 16px; color: var(--text);
+         background: var(--panel); border: 1px solid var(--line); border-radius: 10px; outline: none; }
+  input[type=search]:focus { border-color: var(--accent); }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 13px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg label { padding: 5px 12px; cursor: pointer; background: var(--panel); color: var(--muted); }
+  .seg input { display: none; }
+  .seg input:checked + span { color: var(--accent); font-weight: 600; }
+  select { font: inherit; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--panel); color: var(--text); }
+  .check { color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+  .meta { margin: 22px 0 10px; font-size: 13px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
+  .meta b { color: var(--text); font-weight: 600; }
+  details { margin-bottom: 18px; }
+  summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+  pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 12px;
+        overflow-x: auto; font-size: 12px; line-height: 1.45; }
+  .hit { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 10px; }
+  .crumb { font-weight: 600; margin-bottom: 2px; overflow-wrap: anywhere; }
+  .loc { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; margin-bottom: 6px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .loc a { color: var(--accent); text-decoration: none; }
+  .tag { background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 0 8px; font-weight: 500; }
+  .snippet { color: var(--text); opacity: 0.85; font-size: 14px; overflow-wrap: anywhere; }
+  .thumb { display: block; max-width: 100%; max-height: 220px; border-radius: 6px; border: 1px solid var(--line); }
+  .score { float: right; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .empty, .error { color: var(--muted); padding: 24px 0; }
+  .error { color: #d1242f; }
+</style>
+</head>
+<body>
+<main>
+  <h1>pgp-search</h1>
+  <p class="sub">Docs and notes search in Postgres with pg_pinecone. Vectors and keywords, one SQL query.</p>
+  <form id="f">
+    <input type="search" id="q" placeholder="Ask anything, or paste an exact function name or error" autofocus>
+    <div class="controls">
+      <div class="seg">
+        <label><input type="radio" name="mode" value="hybrid" checked><span>Hybrid</span></label>
+        <label><input type="radio" name="mode" value="vector"><span>Vector</span></label>
+        <label><input type="radio" name="mode" value="text"><span>Keyword</span></label>
+      </div>
+      <select id="source"><option value="">All sources</option></select>
+      <label class="check"><input type="checkbox" id="rerank"> Rerank (Pinecone)</label>
+    </div>
+  </form>
+  <div id="out"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+fetch("/api/sources").then((r) => r.json()).then((names) => {
+  for (const n of names) $("source").insertAdjacentHTML("beforeend", `<option>${esc(n)}</option>`);
+});
+
+async function run() {
+  const q = $("q").value.trim();
+  if (!q) return;
+  const params = new URLSearchParams({
+    q, mode: document.querySelector("input[name=mode]:checked").value,
+    source: $("source").value, rerank: $("rerank").checked ? "1" : "0",
+  });
+  $("out").innerHTML = '<p class="empty">Searching…</p>';
+  const res = await fetch("/api/search?" + params);
+  const data = await res.json();
+  if (!res.ok) { $("out").innerHTML = `<p class="error">${esc(data.error)}</p>`; return; }
+  const t = data.timings;
+  const timing = [
+    t.embed_ms != null && `embed <b>${t.embed_ms} ms</b>`,
+    `SQL <b>${t.sql_ms} ms</b>`,
+    t.rerank_ms != null && `rerank <b>${t.rerank_ms} ms</b>`,
+  ].filter(Boolean).join(" · ");
+  const hits = data.results.map((h) => {
+    const loc = h.location.startsWith("http") ? `<a href="${esc(h.location)}" target="_blank" rel="noopener">${esc(h.location)}</a>` : esc(h.location);
+    const body = /\.(png|jpe?g|webp|gif)$/i.test(h.location)
+      ? `<img class="thumb" src="/api/image?location=${encodeURIComponent(h.location)}" alt="${esc(h.heading)}">`
+      : `<div class="snippet">${esc(h.snippet)}</div>`;
+    return `<div class="hit"><span class="score">${h.score.toFixed(4)}</span>
+      <div class="crumb">${esc(h.heading)}</div>
+      <div class="loc"><span class="tag">${esc(h.source)}</span>${loc}</div>
+      ${body}</div>`;
+  }).join("");
+  $("out").innerHTML = `<div class="meta"><span>${data.results.length} results</span><span>${timing}</span></div>
+    <details><summary>Show the SQL</summary><pre>${esc(data.sql)}</pre></details>
+    ${hits || '<p class="empty">No results.</p>'}`;
+}
+
+$("f").addEventListener("submit", (e) => { e.preventDefault(); run(); });
+for (const el of document.querySelectorAll("input[name=mode], #source, #rerank")) el.addEventListener("change", run);
+</script>
+</body>
+</html>

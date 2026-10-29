@@ -1,0 +1,243 @@
+import getpass
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import psycopg
+
+from .term import log, spinner
+
+IMAGE = "pineconeteam/pg_pinecone:0.11.0-pg17"
+CONTAINER = "pgp-search"
+VOLUME = "pgp-search-data"
+PORT = 54329
+LOCAL_URL = f"postgresql://postgres:pgps@127.0.0.1:{PORT}/postgres"
+
+INDEX = "chunks_embedding_pinecone_idx"
+
+SCHEMA = """
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pg_pinecone;
+CREATE TABLE IF NOT EXISTS settings (key text PRIMARY KEY, value text NOT NULL);
+CREATE TABLE IF NOT EXISTS sources (
+    id serial PRIMARY KEY,
+    kind text NOT NULL,
+    uri text NOT NULL UNIQUE,
+    name text NOT NULL UNIQUE,
+    max_pages int,
+    synced_at timestamptz
+);
+CREATE TABLE IF NOT EXISTS pages (
+    id bigserial PRIMARY KEY,
+    source_id int NOT NULL REFERENCES sources ON DELETE CASCADE,
+    location text NOT NULL,
+    title text NOT NULL,
+    content text NOT NULL,
+    hash text NOT NULL,
+    UNIQUE (source_id, location)
+);
+"""
+
+CHUNKS_SCHEMA = """
+CREATE TABLE chunks (
+    id bigserial PRIMARY KEY,
+    page_id bigint NOT NULL REFERENCES pages ON DELETE CASCADE,
+    source_id int NOT NULL,
+    heading text NOT NULL,
+    body text NOT NULL,
+    tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', heading || ' ' || body)) STORED,
+    embedding vector({dim}) NOT NULL
+);
+CREATE INDEX chunks_tsv_idx ON chunks USING gin (tsv);
+"""
+
+
+class PgpError(Exception):
+    pass
+
+
+def database_url() -> str:
+    return os.environ.get("PGP_SEARCH_DATABASE_URL", LOCAL_URL)
+
+
+def _docker(*args: str) -> str:
+    result = subprocess.run(["docker", *args], capture_output=True, text=True)
+    if result.returncode:
+        raise PgpError(f"docker {args[0]} failed: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def ensure_running() -> None:
+    if "PGP_SEARCH_DATABASE_URL" in os.environ or _can_connect():
+        return
+    if not shutil.which("docker"):
+        raise PgpError("pgp-search needs Docker (or PGP_SEARCH_DATABASE_URL pointing at a Postgres with pg_pinecone).")
+    _docker("info")
+    try:
+        running = _docker("inspect", "-f", "{{.State.Running}}", CONTAINER) == "true"
+    except PgpError:
+        running = None
+        _pull(IMAGE)
+    with spinner(f"Starting Postgres + pg_pinecone on 127.0.0.1:{PORT}"):
+        if running is None:
+            _docker(
+                "run", "-d", "--name", CONTAINER,
+                "-e", "POSTGRES_PASSWORD=pgps",
+                "-p", f"127.0.0.1:{PORT}:5432",
+                "-v", f"{VOLUME}:/var/lib/postgresql/data",
+                IMAGE,
+                "-c", "shared_preload_libraries=pg_pinecone",
+            )
+        elif not running:
+            _docker("start", CONTAINER)
+        # TCP only answers once initdb's temporary socket-only server is gone.
+        for _ in range(120):
+            if _can_connect():
+                log(f"✓ Postgres is up on 127.0.0.1:{PORT}", style="green")
+                return
+            time.sleep(0.5)
+    raise PgpError(f"Postgres did not come up; see `docker logs {CONTAINER}`.")
+
+
+def _pull(image: str) -> None:
+    if not subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
+        return
+    log(f"Downloading {image} (about 700 MB, first run only)", style="bold")
+    if subprocess.run(["docker", "pull", image], stdout=sys.stderr).returncode:
+        raise PgpError(f"docker pull {image} failed; see the output above.")
+
+
+def stop(delete_data: bool) -> None:
+    subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True)
+    if delete_data:
+        subprocess.run(["docker", "volume", "rm", VOLUME], capture_output=True)
+
+
+def _can_connect() -> bool:
+    try:
+        psycopg.connect(database_url(), connect_timeout=2).close()
+        return True
+    except psycopg.OperationalError:
+        return False
+
+
+def connect() -> psycopg.Connection:
+    ensure_running()
+    conn = psycopg.connect(database_url(), autocommit=True)
+    conn.execute(SCHEMA)
+    return conn
+
+
+_shared: psycopg.Connection | None = None
+
+
+def shared() -> psycopg.Connection:
+    global _shared
+    if _shared is None or _shared.closed or _shared.broken:
+        _shared = connect()
+    return _shared
+
+
+def embedder(conn: psycopg.Connection) -> str | None:
+    row = conn.execute("SELECT value FROM settings WHERE key = 'embedder'").fetchone()
+    if row:
+        return row[0]
+    if conn.execute("SELECT to_regclass('chunks') IS NOT NULL").fetchone()[0]:
+        conn.execute("INSERT INTO settings VALUES ('embedder', 'pinecone')")
+        return "pinecone"
+    return None
+
+
+def choose_embedder(conn: psycopg.Connection, requested: str | None, dims: dict[str, int]) -> str:
+    current = embedder(conn)
+    if current:
+        if requested and requested != current:
+            raise PgpError(
+                f"This database uses the {current} embedder. To switch, run "
+                "`pgp-search down --delete-data` and add your sources again."
+            )
+        return current
+    choice = requested or "pinecone"
+    with conn.transaction():
+        conn.execute(CHUNKS_SCHEMA.format(dim=dims[choice]))
+        conn.execute("INSERT INTO settings VALUES ('embedder', %s)", (choice,))
+    return choice
+
+
+def store_api_key(conn: psycopg.Connection, required: bool = True) -> None:
+    key, origin = _key_from_dotenv(), "./.env"
+    if not key and has_api_key(conn):
+        return
+    if not key:
+        key, origin = os.environ.get("PINECONE_API_KEY"), "the PINECONE_API_KEY environment variable"
+    if not key and required and sys.stdin.isatty():
+        key, origin = getpass.getpass("Pinecone API key (https://app.pinecone.io): ").strip(), "your input"
+    if not key:
+        if required:
+            raise PgpError(
+                "Need a Pinecone API key: add PINECONE_API_KEY=... to .env here, or export it.\n"
+                "No key? Use the local embedder instead: --embedder local"
+            )
+        return
+    conn.execute("SELECT pinecone.set_api_key(%s)", (key,))
+    log(f"Using the Pinecone API key from {origin} (stored in the local database).")
+
+
+def has_api_key(conn: psycopg.Connection) -> bool:
+    return conn.execute("SELECT EXISTS (SELECT 1 FROM pinecone.secret)").fetchone()[0]
+
+
+def engine_status(conn: psycopg.Connection) -> tuple | None:
+    return conn.execute(
+        "SELECT mode, index_name, backlog, queue_state, last_error FROM pinecone.status() "
+        "WHERE table_name = 'public.chunks'"
+    ).fetchone()
+
+
+def engine(conn: psycopg.Connection) -> str:
+    row = engine_status(conn)
+    return row[0] if row else "local"
+
+
+def has_worker(conn: psycopg.Connection) -> bool:
+    return "pg_pinecone" in conn.execute("SHOW shared_preload_libraries").fetchone()[0]
+
+
+def restart_with_worker() -> None:
+    if "PGP_SEARCH_DATABASE_URL" in os.environ:
+        raise PgpError(
+            "The remote engine needs pg_pinecone's background worker: add "
+            "shared_preload_libraries = 'pg_pinecone' to postgresql.conf and restart Postgres."
+        )
+    with spinner("Restarting Postgres with the pg_pinecone background worker (your data is kept)"):
+        _docker("rm", "-f", CONTAINER)
+    ensure_running()
+
+
+def _key_from_dotenv() -> str | None:
+    env = Path.cwd() / ".env"
+    if not env.is_file():
+        return None
+    for line in env.read_text().splitlines():
+        name, _, value = line.partition("=")
+        if name.strip().removeprefix("export ").strip() == "PINECONE_API_KEY":
+            return value.strip().strip("'\"") or None
+    return None
+
+
+def source_id(conn: psycopg.Connection, name: str) -> int:
+    row = conn.execute("SELECT id FROM sources WHERE name = %s OR uri = %s", (name, name)).fetchone()
+    if not row:
+        names = [r[0] for r in conn.execute("SELECT name FROM sources ORDER BY name")]
+        raise PgpError(f"No source named '{name}'. Indexed sources: {', '.join(names) or 'none'}")
+    return row[0]
+
+
+def list_sources(conn: psycopg.Connection) -> list[tuple]:
+    return conn.execute(
+        "SELECT s.name, s.kind, s.uri, count(p.id), to_char(s.synced_at, 'YYYY-MM-DD HH24:MI') "
+        "FROM sources s LEFT JOIN pages p ON p.source_id = s.id GROUP BY s.id ORDER BY s.name"
+    ).fetchall()

@@ -1,19 +1,18 @@
-# pg-pinecone-search
+# pgp-search
 
-Search any docs site or folder of markdown, from your terminal, a web page, or your coding agent. Runs on a local Postgres with [pg_pinecone](https://github.com/pinecone-io/pg_pinecone). The command is `pgp-search`.
+Local search over docs sites and markdown notes, for you and your coding agent. Runs on Postgres with [pg_pinecone](https://github.com/pinecone-io/pg_pinecone).
 
-You need [Docker](https://www.docker.com/products/docker-desktop/) running, [uv](https://docs.astral.sh/uv/), and a [Pinecone API key](https://app.pinecone.io).
+- Indexes any site with an `llms.txt`, or a folder of `.md` files.
+- Hybrid search: vector distance and Postgres full-text rank, fused in one SQL statement.
+- `read` prints the complete page as markdown, not a summary.
+
+Requires Docker and [uv](https://docs.astral.sh/uv/). Without a [Pinecone API key](https://app.pinecone.io), embeddings run locally ([embedders](docs/guide.md#no-api-key)).
 
 ```bash
-uv tool install git+ssh://git@github.com/pinecone-io/pg-pinecone-search
-pgp-search add https://docs.pinecone.io/_llms/pinecone-database/guides.txt   # asks for your key once
+uv tool install git+https://github.com/pinecone-io/pg-pinecone-search
+pgp-search add https://docs.pinecone.io/_llms/pinecone-database/guides.txt
 pgp-search search "how do I filter by metadata"
-pgp-search ui
+pgp-search skill --install   # Claude Code skill
 ```
 
-- GitHub over HTTPS instead of SSH: run `gh auth setup-git`, then install from `git+https://github.com/pinecone-io/pg-pinecone-search`
-- Your notes: `pgp-search add ~/path/to/notes`
-- Claude Code: `claude mcp add pgp-search -- pgp-search mcp`
-- No API key: [run the embedder locally](docs/guide.md#no-api-key)
-- Everything else: `pgp-search --help` and the [guide](docs/guide.md)
-- Adding pg_pinecone to your own app? Hand [PROMPT.md](PROMPT.md) to your coding agent.
+Reference: [docs/guide.md](docs/guide.md). Adding pg_pinecone to your own app: [PROMPT.md](PROMPT.md).

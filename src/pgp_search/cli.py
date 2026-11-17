@@ -1,6 +1,10 @@
+import json
 import sys
 import time
+from dataclasses import asdict
 from enum import Enum
+from importlib.resources import files
+from pathlib import Path
 from typing import Annotated
 
 import psycopg
@@ -11,7 +15,7 @@ from rich.table import Table
 from rich.text import Text
 
 from . import db, embed
-from .search import DEFAULT_K
+from .search import DEFAULT_K, MAX_K
 from .term import console as err
 
 out = Console(highlight=False)
@@ -26,6 +30,8 @@ app = typer.Typer(
 class Embedder(str, Enum):
     pinecone = "pinecone"
     local = "local"
+    granite = "granite"
+    gemma = "gemma"
 
 
 class Mode(str, Enum):
@@ -57,12 +63,16 @@ def _fail(msg: str) -> None:
 def add(
     target: Annotated[str, typer.Argument(help="https://docs.example.com, a llms.txt URL, or a folder path.")],
     name: Annotated[str | None, typer.Option(help="Short name for this source. Default: from the URL or folder.")] = None,
-    max_pages: Annotated[int | None, typer.Option(help="Only index the first N pages, for a quick try.")] = None,
+    max_pages: Annotated[
+        int | None, typer.Option(min=0, help="Only index the first N pages, for a quick try. 0 means no limit.")
+    ] = None,
     embedder: Annotated[
         Embedder | None,
         typer.Option(
-            help="First add only. pinecone (default) needs an API key; local runs EmbeddingGemma 2 on this "
-            "machine, indexes images in folders too, and needs the [local] extra."
+            help="First add only. pinecone (default with an API key): llama-text-embed-v2. "
+            "local (default without a key): potion-retrieval-32M on this machine. "
+            "granite: Granite Embedding Small R2, better ranking, fast on a GPU. "
+            "gemma: EmbeddingGemma 2, also indexes folder images. granite and gemma need the \\[local] extra."
         ),
     ] = None,
 ) -> None:
@@ -101,17 +111,24 @@ def sync(
 @app.command(help="Search from the terminal.")
 def search(
     query: Annotated[list[str], typer.Argument(help="What to look for.")],
-    k: Annotated[int, typer.Option("-k", help="Number of results.")] = DEFAULT_K,
+    k: Annotated[int, typer.Option("-k", min=1, max=MAX_K, help="Number of results.")] = DEFAULT_K,
     mode: Annotated[Mode, typer.Option(help="hybrid fuses vector and keyword ranks.")] = Mode.hybrid,
     source: Annotated[str | None, typer.Option(help="Only search this source.")] = None,
     rerank: Annotated[bool, typer.Option("--rerank", help="Rerank the top 40 with Pinecone.")] = False,
     sql: Annotated[bool, typer.Option("--sql", help="Print the SQL that ran.")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON with full passages, for scripts and agents.")] = False,
 ) -> None:
     from .search import search as run_search
 
     result = run_search(db.connect(), " ".join(query), k=k, mode=mode.value, source=source, rerank=rerank)
+    if as_json:
+        hits = [{k: v for k, v in asdict(h).items() if k != "snippet"} for h in result["results"]]
+        print(json.dumps({"results": hits, "notice": result["notice"]}, ensure_ascii=False, indent=1))
+        return
     if sql:
         out.print(Syntax(result["sql"], "sql", background_color="default", word_wrap=True), "")
+    if result["notice"]:
+        err.print(result["notice"], style="yellow")
     grid = Table.grid(padding=(0, 1))
     grid.add_column(style="dim", justify="right")
     grid.add_column()
@@ -169,11 +186,28 @@ def ui(
     serve(port, browser)
 
 
-@app.command(help="Run the MCP server (stdio) for Claude Code, Cursor and other agents.")
-def mcp() -> None:
-    from .mcp_server import serve
+@app.command(help="Print a page's complete markdown. Takes a location from search, or a docs URL (fetched and indexed if new).")
+def read(
+    location: Annotated[str, typer.Argument(help="URL or file path, as search prints it.")],
+    start: Annotated[int, typer.Option(min=0, help="Character offset. Long pages end with the next offset.")] = 0,
+) -> None:
+    from .pages import read as read_page
 
-    serve()
+    print(read_page(db.connect(), location, start))
+
+
+@app.command(help="Print the Claude Code skill for pgp-search, or install it.")
+def skill(
+    install: Annotated[bool, typer.Option("--install", help="Write it to ~/.claude/skills/pgp-search/SKILL.md.")] = False,
+) -> None:
+    text = files("pgp_search").joinpath("SKILL.md").read_text()
+    if not install:
+        print(text, end="")
+        return
+    path = Path.home() / ".claude" / "skills" / "pgp-search" / "SKILL.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    err.print(f"Installed {path}")
 
 
 @app.command(help="Show the database, index and API key state.")

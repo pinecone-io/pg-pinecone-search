@@ -1,4 +1,6 @@
 import hashlib
+import http.client
+import os
 import re
 import urllib.error
 import urllib.request
@@ -16,6 +18,8 @@ MD_SUFFIXES = (".md", ".mdx", ".markdown")
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 SKIP_DIRS = {"node_modules", "__pycache__", "venv", ".venv"}
 INDEX_BANNER = re.compile(r"\A\s*(?:>[^\n]*\n)*>[^\n]*llms\.txt[^\n]*\n(?:>[^\n]*\n)*")
+MARKDOWN_TYPES = ("", "text/markdown", "text/x-markdown", "text/plain")
+MAX_BYTES = 20_000_000
 
 
 @dataclass
@@ -52,18 +56,28 @@ def fetch(kind: str, uri: str, max_pages: int | None = None, images: bool = Fals
     if kind == "site":
         return site_pages(uri, max_pages)
     fetched = folder_pages(uri, images)
-    fetched.pages = fetched.pages[:max_pages]
+    if max_pages:
+        fetched.pages = fetched.pages[:max_pages]
     return fetched
 
 
+def _is_web(url: str) -> bool:
+    return urlparse(url).scheme in ("http", "https")
+
+
 def _get(url: str) -> tuple[str, str] | None:
+    if not _is_web(url):
+        return None
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/markdown, text/plain;q=0.9, */*;q=0.1"})
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             ctype = resp.headers.get("Content-Type", "")
-            return resp.read().decode("utf-8", errors="replace"), ctype
-    except (urllib.error.URLError, TimeoutError, ConnectionError):
+            body = resp.read(MAX_BYTES + 1)
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError, ValueError):
         return None
+    if len(body) > MAX_BYTES:
+        return None
+    return body.decode("utf-8", errors="replace"), ctype
 
 
 def _is_markdown(body: str, ctype: str) -> bool:
@@ -71,6 +85,8 @@ def _is_markdown(body: str, ctype: str) -> bool:
 
 
 def find_llms_txt(url: str) -> str | None:
+    if not _is_web(url):
+        return None
     if urlparse(url).path.endswith(".txt"):
         return url
     u = urlparse(url)
@@ -94,6 +110,8 @@ def discover(llms_url: str) -> list[str]:
             continue
         for link in LINK.findall(got[0]):
             url = urldefrag(urljoin(index, link))[0]
+            if not _is_web(url):
+                continue
             path = urlparse(url).path
             if path.endswith(".txt"):
                 if "llms" in url and not path.endswith("llms-full.txt") and url not in seen and len(seen) < 500:
@@ -120,9 +138,7 @@ def site_pages(url: str, max_pages: int | None = None) -> Fetched:
         got = _get(page_url)
         if not got or not _is_markdown(*got) or not got[0].strip():
             return page_url
-        text = INDEX_BANNER.sub("", got[0], count=1)
-        title, content = split_frontmatter(text, fallback=page_url.rstrip("/").rsplit("/", 1)[-1].rsplit(".", 1)[0])
-        return Page(page_url, title, content)
+        return _page(page_url, got[0])
 
     pages, failed = [], set()
     with ThreadPoolExecutor(max_workers=16) as pool, bar("Downloading", len(urls), "pages") as advance:
@@ -135,6 +151,78 @@ def site_pages(url: str, max_pages: int | None = None) -> Fetched:
     if failed:
         log(f"  skipped {len(failed)} pages that did not return markdown", style="yellow")
     return Fetched(pages, failed)
+
+
+def _page(url: str, text: str) -> Page:
+    text = INDEX_BANNER.sub("", text, count=1)
+    title, content = split_frontmatter(text, fallback=url.rstrip("/").rsplit("/", 1)[-1].rsplit(".", 1)[0])
+    return Page(url, title, content)
+
+
+def _markdown_page(url: str) -> Page | None:
+    got = _get(url)
+    if not got or not got[0].strip() or not _is_markdown(*got):
+        return None
+    if got[1].split(";", 1)[0].strip().lower() not in MARKDOWN_TYPES:
+        return None
+    return _page(url, got[0])
+
+
+def markdown_url(url: str) -> str | None:
+    u = urlparse(urldefrag(url)[0])
+    path = u.path.rstrip("/") or "/index"
+    if path.lower().endswith(MD_SUFFIXES):
+        return None
+    return u._replace(path=path + ".md", query="").geturl()
+
+
+def fetch_page(url: str) -> Page | None:
+    url = urldefrag(url)[0]
+    for candidate in dict.fromkeys(filter(None, [url, markdown_url(url)])):
+        page = _markdown_page(candidate)
+        if page:
+            return page
+    return None
+
+
+def fetch_pages(locations: list[str]) -> Fetched:
+    pages, failed = [], set()
+    with ThreadPoolExecutor(max_workers=16) as pool, bar("Downloading", len(locations), "pages") as advance:
+        for location, page in zip(locations, pool.map(_markdown_page, locations)):
+            if page:
+                pages.append(page)
+            else:
+                failed.add(location)
+            advance(1)
+    if failed:
+        log(f"  could not re-fetch {len(failed)} pages; kept the indexed copies", style="yellow")
+    return Fetched(pages, failed)
+
+
+def _strip_suffix(path: str) -> str:
+    for suffix in MD_SUFFIXES:
+        if path.lower().endswith(suffix):
+            return path[: -len(suffix)]
+    return path
+
+
+def location_variants(location: str, roots: list[str]) -> list[str]:
+    location = location.strip()
+    variants = [location]
+    if _is_web(location):
+        u = urlparse(urldefrag(location)[0])
+        stem = _strip_suffix(u.path.rstrip("/"))
+        for scheme in dict.fromkeys([u.scheme.lower(), "https", "http"]):
+            base = f"{scheme}://{u.netloc.lower()}{stem}"
+            variants += [base, base + "/", base + "/index.md"] + [base + s for s in MD_SUFFIXES]
+    else:
+        raw = Path(location.split("#", 1)[0].split("?", 1)[0]).expanduser()
+        bases = [raw] if raw.is_absolute() else [Path(root) / raw for root in roots] + [Path.cwd() / raw]
+        for base in bases:
+            for path in dict.fromkeys([os.path.normpath(base), str(base.resolve())]):
+                stem = _strip_suffix(path.rstrip("/"))
+                variants += [stem] + [stem + s for s in MD_SUFFIXES]
+    return list(dict.fromkeys(variants))
 
 
 WIKILINK = re.compile(r"!?\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")

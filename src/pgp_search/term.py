@@ -12,7 +12,7 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 
-# stderr only: stdout belongs to the MCP protocol when serving.
+# stderr only: stdout carries output that agents and scripts parse (read, search --json).
 console = Console(stderr=True, highlight=False)
 
 

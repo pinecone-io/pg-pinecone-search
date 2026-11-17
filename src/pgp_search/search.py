@@ -11,6 +11,10 @@ MODES = ("hybrid", "vector", "text")
 DEFAULT_K = 8
 RERANK_MODEL = "bge-reranker-v2-m3"
 POOL = 40
+MAX_K = 100
+SNIPPET_LEAD = 60
+STOPWORDS = {"the", "and", "for", "how", "what", "with", "from", "this", "that", "are", "can", "does", "into"}
+NO_KEYWORD_NOTICE = "No passage contains these words; showing the closest passages by meaning."
 
 VECTOR_CTE = """vec AS (
   SELECT id, d, row_number() OVER (ORDER BY d) AS rank
@@ -28,14 +32,15 @@ TEXT_CTE = """lex AS (
 HITS = {
     "hybrid": """hits AS (
   SELECT coalesce(vec.id, lex.id) AS id,
-         coalesce(1.0 / (60 + vec.rank), 0) + coalesce(1.0 / (60 + lex.rank), 0) AS score
+         coalesce(1.0 / (60 + vec.rank), 0) + coalesce(1.0 / (60 + lex.rank), 0) AS score,
+         lex.id IS NOT NULL AS matched
   FROM vec FULL JOIN lex ON vec.id = lex.id)""",
-    "vector": "hits AS (SELECT id, 1 - d AS score FROM vec)",
-    "text": "hits AS (SELECT id, r AS score FROM lex)",
+    "vector": "hits AS (SELECT id, 1 - d AS score, false AS matched FROM vec)",
+    "text": "hits AS (SELECT id, r AS score, true AS matched FROM lex)",
 }
 
 RESULTS = """
-SELECT h.score, s.name, p.location, c.heading, c.body
+SELECT h.score, h.matched, s.name, p.location, c.heading, c.body
 FROM hits h
 JOIN chunks c ON c.id = h.id
 JOIN pages p ON p.id = c.page_id
@@ -79,7 +84,10 @@ def search(
         raise PgpError("Empty query.")
     if mode not in MODES:
         raise PgpError(f"mode must be one of {', '.join(MODES)}")
-    params = {"query": query, "pool": POOL, "limit": POOL if rerank else k}
+    if not 1 <= k <= MAX_K:
+        raise PgpError(f"k must be between 1 and {MAX_K}.")
+    pool = max(POOL, k)
+    params = {"query": query, "pool": pool, "limit": pool if rerank else k}
     if source:
         params["source_id"] = source_id(conn, source)
     timings = {}
@@ -99,7 +107,12 @@ def search(
     t = time.perf_counter()
     rows = conn.execute(sql, params).fetchall()
     timings["sql_ms"] = _ms(t)
-    hits = [Hit(float(score), name, loc, heading, body, _snippet(body)) for score, name, loc, heading, body in rows]
+    terms = _terms(query)
+    hits = [
+        Hit(float(score), name, loc, heading, body, _snippet(body, terms))
+        for score, _, name, loc, heading, body in rows
+    ]
+    notice = NO_KEYWORD_NOTICE if mode == "hybrid" and rows and not any(row[1] for row in rows) else None
 
     if rerank and hits:
         t = time.perf_counter()
@@ -110,14 +123,34 @@ def search(
         hits = [replace(hits[pos - 1], score=float(score)) for pos, score in ranked]
         timings["rerank_ms"] = _ms(t)
 
-    return {"results": hits[:k], "sql": re.sub(r"%\((\w+)\)s", r":\1", sql), "timings": timings}
+    return {
+        "results": hits[:k],
+        "notice": notice,
+        "sql": re.sub(r"%\((\w+)\)s", r":\1", sql),
+        "timings": timings,
+    }
 
 
 def _ms(start: float) -> float:
     return round((time.perf_counter() - start) * 1000, 1)
 
 
-def _snippet(body: str, n: int = 280) -> str:
+def _terms(query: str) -> list[str]:
+    words = re.findall(r"\w[\w.-]*\w|\w", query.lower())
+    return [w for w in words if len(w) >= 3 and w not in STOPWORDS]
+
+
+def _snippet(body: str, terms: list[str] = (), n: int = 280) -> str:
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", body)
     text = re.sub(r"\s+", " ", text).strip()
-    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0] + " …"
+    if len(text) <= n:
+        return text
+    lower = text.lower()
+    found = [i for i in (lower.find(t) for t in terms) if i != -1]
+    start = 0
+    if found and min(found) + 40 > n:
+        start = text.rfind(" ", 0, max(min(found) - SNIPPET_LEAD, 0)) + 1
+    window = text[start : start + n]
+    if start + n < len(text):
+        window = window.rsplit(" ", 1)[0] + " …"
+    return ("… " if start else "") + window

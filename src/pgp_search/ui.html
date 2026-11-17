@@ -47,6 +47,8 @@
   .snippet { color: var(--text); opacity: 0.85; font-size: 14px; overflow-wrap: anywhere; }
   .thumb { display: block; max-width: 100%; max-height: 220px; border-radius: 6px; border: 1px solid var(--line); }
   .score { float: right; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .notice { font-size: 13px; color: var(--muted); background: var(--code); border: 1px solid var(--line);
+            border-radius: 8px; padding: 8px 12px; margin: 0 0 12px; }
   .empty, .error { color: var(--muted); padding: 24px 0; }
   .error { color: #d1242f; }
 </style>
@@ -106,6 +108,7 @@ async function run() {
   }).join("");
   $("out").innerHTML = `<div class="meta"><span>${data.results.length} results</span><span>${timing}</span></div>
     <details><summary>Show the SQL</summary><pre>${esc(data.sql)}</pre></details>
+    ${data.notice ? `<p class="notice">${esc(data.notice)}</p>` : ""}
     ${hits || '<p class="empty">No results.</p>'}`;
 }
 

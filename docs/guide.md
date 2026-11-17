@@ -4,11 +4,12 @@
 
 | Command | What it does |
 |---|---|
-| `add <url-or-folder>` | Index a docs site (found through its `llms.txt`) or a folder of `.md` files. `--max-pages N` for a quick try. |
+| `add <url-or-folder>` | Index a docs site (found through its `llms.txt`) or a folder of `.md` files. `--max-pages N` for a quick try; `0` means no limit. |
 | `sync [name] [--watch 30]` | Re-fetch sources. Only pages whose content changed are re-embedded. |
-| `search "..."` | `--mode hybrid\|vector\|text`, `--source NAME`, `--rerank`, `-k N`, `--sql` to print the query. |
+| `search "..."` | `--mode hybrid\|vector\|text`, `--source NAME`, `--rerank`, `-k N`, `--sql` to print the query, `--json` for full passages. |
+| `read <location-or-url>` | Complete markdown of a page, verbatim. `--start N` for pages over 60,000 characters. |
 | `ui` | Search page at http://localhost:8787 with a mode toggle, source filter, timings and the SQL that ran. |
-| `mcp` | MCP server over stdio for coding agents. |
+| `skill [--install]` | Print the Claude Code skill, or install it to `~/.claude/skills/pgp-search/`. |
 | `remote on\|off` | Move the vector index to Pinecone serverless, or back to this machine. |
 | `sources`, `remove <name>`, `status` | What's indexed, and the database, engine and key state. |
 | `down [--delete-data]` | Stop Postgres. Data is kept unless you pass `--delete-data`. |
@@ -20,40 +21,39 @@
 
 ## API key
 
-The first `add` takes your key from `PINECONE_API_KEY` in a `.env` file in the current folder, then from the environment, else it asks. It's stored in the local database, so later commands don't need it. To change it, run `add` or `sync` with the new one.
+The first `add` takes your key from `PINECONE_API_KEY` in a `.env` file in the current folder, then from the environment. Without one it uses the local embedder (below). The key is stored in the local database, so later commands don't need it. To change it, run `add` or `sync` with the new one.
 
 ## No API key
 
-Embed on your machine with [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) instead. Install with the `local` extra and pick it on your first `add`:
+With no key found, the first `add` embeds on your machine with a static [model2vec](https://github.com/MinishLab/model2vec) model. No PyTorch, no extra install.
+
+| `--embedder` | Model | Download | Notes |
+|---|---|---|---|
+| `pinecone` | `llama-text-embed-v2`, 1024-d | none | Default when a key is found. |
+| `local` | [`potion-retrieval-32M`](https://huggingface.co/minishlab/potion-retrieval-32M), 512-d | about 130 MB | Default without a key. Embeds thousands of chunks per second on CPU. |
+| `granite` | [`granite-embedding-small-english-r2`](https://huggingface.co/ibm-granite/granite-embedding-small-english-r2), 384-d | about 100 MB | Better ranking. Fast on a GPU (Apple or NVIDIA), slow on CPU. Needs the `local` extra. |
+| `gemma` | [`embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2), 768-d | about 1.5 GB | Also indexes folder images (`.png`, `.jpg`, `.webp`, `.gif`). Needs the `local` extra. |
 
 ```bash
-uv tool install --force 'pgp-search[local] @ git+ssh://git@github.com/pinecone-io/pg-pinecone-search'
-pgp-search add ~/path/to/notes --embedder local
+uv tool install --force 'pgp-search[local] @ git+https://github.com/pinecone-io/pg-pinecone-search'
+pgp-search add ~/path/to/notes --embedder granite
 ```
 
-(Over HTTPS: `git+https://github.com/pinecone-io/pg-pinecone-search` in place of the `git+ssh://` URL.)
-
-- The first run downloads about 1.5 GB. Embedding runs at about 15 chunks per second on an M-series Mac.
-- Folders get their images (`.png`, `.jpg`, `.webp`, `.gif`) indexed too, so "whiteboard sketch of the architecture" finds the picture.
-- A terminal `search` loads the model first (about 7 s). The UI and MCP server load it once.
-- A database keeps the embedder it started with. To switch: `pgp-search down --delete-data`, then add your sources again.
-- `--rerank` and `remote on` still need a key.
+- The `local` extra installs PyTorch (about 850 MB on macOS).
+- A database keeps its embedder once something is indexed. To switch: `pgp-search down --delete-data`, then add your sources again.
+- `--rerank` and `remote on` need a key.
 
 ## Coding agents
 
-Claude Code:
+Agents use the CLI through their shell tool. For Claude Code, install the skill:
 
 ```bash
-claude mcp add pgp-search -- pgp-search mcp
+pgp-search skill --install
 ```
 
-Cursor (`~/.cursor/mcp.json`) and other MCP clients (use the full path from `which pgp-search` if the client can't find it):
+It tells the agent to use `search --json` for passages and `read` for complete pages. Other agents: paste the output of `pgp-search skill` into their instructions.
 
-```json
-{ "mcpServers": { "pgp-search": { "command": "pgp-search", "args": ["mcp"] } } }
-```
-
-Tools: `search` (hybrid, optional source filter and rerank), `read_page` (full markdown of a result), `list_sources`.
+`read` matches locations loosely (trailing slash, `#fragment`, `?query`, `.md`). Given an `http(s)` URL that isn't indexed, it fetches the page as markdown (trying the `.md` variant) and indexes it into the `fetched` source, which `sync` re-fetches.
 
 ## Move the vector index to Pinecone
 
@@ -85,6 +85,7 @@ The vector part is plain pgvector SQL, served by pg_pinecone's index. On a few t
 ## Develop
 
 ```bash
-git clone git@github.com:pinecone-io/pg-pinecone-search && cd pg-pinecone-search
+git clone https://github.com/pinecone-io/pg-pinecone-search && cd pg-pinecone-search
 uv run pgp-search --help
+uv run pytest -q
 ```

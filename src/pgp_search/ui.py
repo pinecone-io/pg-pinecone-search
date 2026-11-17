@@ -1,3 +1,4 @@
+import errno
 import json
 import mimetypes
 import webbrowser
@@ -60,7 +61,12 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(port: int, open_browser: bool) -> None:
     db.shared()
-    server = HTTPServer(("127.0.0.1", port), Handler)
+    try:
+        server = HTTPServer(("127.0.0.1", port), Handler)
+    except OSError as e:
+        if e.errno != errno.EADDRINUSE:
+            raise
+        raise db.PgpError(f"Port {port} is already in use. Pass --port to pick another.") from None
     url = f"http://127.0.0.1:{port}"
     db.log(f"pgp-search UI at {url} (Ctrl-C to stop)")
     if open_browser:

@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS pages (
     hash text NOT NULL,
     UNIQUE (source_id, location)
 );
+CREATE INDEX IF NOT EXISTS pages_location_idx ON pages (location);
 """
 
 CHUNKS_SCHEMA = """
@@ -143,6 +144,11 @@ def shared() -> psycopg.Connection:
 
 def embedder(conn: psycopg.Connection) -> str | None:
     row = conn.execute("SELECT value FROM settings WHERE key = 'embedder'").fetchone()
+    legacy = {("local", 768): "gemma", ("local", 384): "granite", ("local-large", 768): "gemma"}
+    if row and (row[0], _embedding_dims(conn)) in legacy:
+        kind = legacy[(row[0], _embedding_dims(conn))]
+        conn.execute("UPDATE settings SET value = %s WHERE key = 'embedder'", (kind,))
+        return kind
     if row:
         return row[0]
     if conn.execute("SELECT to_regclass('chunks') IS NOT NULL").fetchone()[0]:
@@ -151,20 +157,54 @@ def embedder(conn: psycopg.Connection) -> str | None:
     return None
 
 
+def _embedding_dims(conn: psycopg.Connection) -> int | None:
+    row = conn.execute(
+        "SELECT atttypmod FROM pg_attribute WHERE attrelid = to_regclass('chunks') AND attname = 'embedding'"
+    ).fetchone()
+    return row[0] if row else None
+
+
 def choose_embedder(conn: psycopg.Connection, requested: str | None, dims: dict[str, int]) -> str:
+    from . import embed
+
     current = embedder(conn)
-    if current:
-        if requested and requested != current:
-            raise PgpError(
-                f"This database uses the {current} embedder. To switch, run "
-                "`pgp-search down --delete-data` and add your sources again."
-            )
+    if current and (not requested or requested == current):
         return current
-    choice = requested or "pinecone"
+    if current and not _unused(conn):
+        raise PgpError(
+            f"This database uses the {current} embedder. To switch, run "
+            "`pgp-search down --delete-data` and add your sources again."
+        )
+    choice = requested or ("pinecone" if key_available(conn) else "local")
+    if not embed.local_ready(choice):
+        raise PgpError(
+            f"The {choice} embedder needs the [local] extra:\n  {embed.INSTALL_HINT}"
+            + ("" if requested else "\nOr use Pinecone: add PINECONE_API_KEY=... to .env here, or export it.")
+        )
+    if not requested and choice == "local":
+        log(
+            f"No Pinecone API key found, so using the local embedder ({embed.LOCAL_MODEL}). To use Pinecone "
+            "instead, add PINECONE_API_KEY=... to .env and pass --embedder pinecone.",
+            style="yellow",
+        )
     with conn.transaction():
+        conn.execute("DROP TABLE IF EXISTS chunks")
         conn.execute(CHUNKS_SCHEMA.format(dim=dims[choice]))
-        conn.execute("INSERT INTO settings VALUES ('embedder', %s)", (choice,))
+        conn.execute(
+            "INSERT INTO settings VALUES ('embedder', %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            (choice,),
+        )
     return choice
+
+
+def _unused(conn: psycopg.Connection) -> bool:
+    return not conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM pages) OR EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = %s)", (INDEX,)
+    ).fetchone()[0]
+
+
+def key_available(conn: psycopg.Connection) -> bool:
+    return bool(_key_from_dotenv() or os.environ.get("PINECONE_API_KEY") or has_api_key(conn))
 
 
 def store_api_key(conn: psycopg.Connection, required: bool = True) -> None:

@@ -106,7 +106,7 @@ def ensure_running() -> None:
 def _pull(image: str) -> None:
     if not subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
         return
-    log(f"Downloading {image} (about 700 MB, first run only)", style="bold")
+    log(f"Downloading {image} (about 170 MB, first run only)", style="bold")
     if subprocess.run(["docker", "pull", image], stdout=sys.stderr).returncode:
         raise PgpError(f"docker pull {image} failed; see the output above.")
 

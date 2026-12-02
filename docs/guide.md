@@ -89,3 +89,10 @@ git clone https://github.com/pinecone-io/pg-pinecone-search && cd pg-pinecone-se
 uv run pgp-search --help
 uv run pytest -q
 ```
+
+`tests/test_e2e.py` runs against a real pg_pinecone. It is skipped unless `PGP_SEARCH_E2E_URL` points at a scratch database, because it drops the pgp-search tables there:
+
+```bash
+docker exec pgp-search createdb -U postgres pgps_e2e
+PGP_SEARCH_E2E_URL=postgresql://postgres:pgps@127.0.0.1:54329/pgps_e2e uv run pytest tests/test_e2e.py
+```

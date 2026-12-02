@@ -225,7 +225,7 @@ def location_variants(location: str, roots: list[str]) -> list[str]:
     return list(dict.fromkeys(variants))
 
 
-WIKILINK = re.compile(r"!?\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
+WIKILINK = re.compile(r"!?\[\[([^\]|#]*)(?:#\^?([^\]|]*))?(?:\|([^\]]+))?\]\]")
 
 
 def folder_pages(folder: str, images: bool = False) -> Fetched:
@@ -246,7 +246,7 @@ def folder_pages(folder: str, images: bool = False) -> Fetched:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         title, content = split_frontmatter(text, fallback=path.stem)
-        content = WIKILINK.sub(lambda m: m.group(2) or m.group(1), content)
+        content = WIKILINK.sub(lambda m: m.group(3) or m.group(1).strip() or m.group(2) or "", content)
         pages.append(Page(str(path), title, content))
     n_images = sum(p.image for p in pages)
     log(

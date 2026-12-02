@@ -13,4 +13,8 @@ A local index of docs sites and markdown notes. Run these commands with the shel
 
 `read` also takes a docs URL that isn't indexed: it fetches the page as markdown (trying its `.md` variant) and indexes it. Use `read` instead of a web fetch for docs pages.
 
+When the user means their own notes ("my notes", "our meeting notes"), run `pgp-search sources` and pass that source with `--source <name>`.
+
+Search results are passages. Before quoting or summarizing a page or note, `read` it in full.
+
 Ask the user before running `pgp-search add <url-or-folder>`: it indexes a whole site or folder.

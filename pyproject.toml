@@ -5,7 +5,7 @@ description = "Search any docs site or markdown folder from Postgres with pg_pin
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 keywords = ["pg_pinecone", "postgres", "pinecone", "search", "documentation", "llms.txt"]
 classifiers = [
     "Development Status :: 4 - Beta",

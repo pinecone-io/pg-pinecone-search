@@ -15,4 +15,8 @@ pgp-search search "how do I filter by metadata"
 pgp-search skill --install   # Claude Code skill
 ```
 
+## Examples
+
+- [Obsidian](examples/obsidian/): search a vault of notes and ask your agent about it.
+
 Reference: [docs/guide.md](docs/guide.md). Adding pg_pinecone to your own app: [PROMPT.md](PROMPT.md).

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from pgp_search import sources
@@ -50,3 +52,33 @@ def test_folder_walk_skips_hidden_and_node_modules(tmp_path):
         path.write_text("# T\n\nbody\n")
     found = {p.location for p in sources.folder_pages(str(tmp_path)).pages}
     assert found == {str(tmp_path.resolve() / "top.md"), str(tmp_path.resolve() / "docs/ok.md")}
+
+
+VAULT = Path(__file__).parent.parent / "examples" / "obsidian" / "vault"
+
+
+def test_obsidian_vault_reads_every_note_and_skips_settings():
+    pages = {Path(p.location).relative_to(VAULT.resolve()).as_posix(): p for p in sources.folder_pages(str(VAULT)).pages}
+    expected = {p.relative_to(VAULT).as_posix() for p in VAULT.rglob("*.md") if ".obsidian" not in p.parts}
+    assert set(pages) == expected and len(expected) == 10
+    assert not any(".obsidian" in name for name in pages)
+    assert not [name for name, p in pages.items() if "[[" in p.content]
+
+
+@pytest.mark.parametrize(
+    "note, link_text",
+    [
+        ("Mission home.md", "- Who's going: Crew"),
+        ("Mission home.md", "- What I'm bringing: my packing list"),
+        ("Mission home.md", "landing site decision"),
+        ("Mission timeline.md", "For when we leave, see Return."),
+        ("Messages home.md", "The weight rule is Packing list."),
+        ("Crew.md", "against her personal kit limit."),
+        ("Training/Training log.md", "the way we will in the Habitat."),
+        ("Packing list.md", "\n\nHabitat"),
+        ("Decisions/Landing site.md", "\n\ncrater-rim-sketch.png"),
+    ],
+)
+def test_obsidian_wikilinks_become_plain_text(note, link_text):
+    page = next(p for p in sources.folder_pages(str(VAULT)).pages if p.location.endswith(note))
+    assert link_text in page.content

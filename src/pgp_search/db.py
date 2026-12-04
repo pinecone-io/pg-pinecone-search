@@ -10,7 +10,7 @@ import psycopg
 
 from .term import log, spinner
 
-IMAGE = "pineconeteam/pg_pinecone:0.11.0-pg17"
+IMAGE = "pineconeteam/pg_pinecone:0.13.0-pg17"
 CONTAINER = "pgp-search"
 VOLUME = "pgp-search-data"
 PORT = 54329
@@ -129,7 +129,40 @@ def connect() -> psycopg.Connection:
     ensure_running()
     conn = psycopg.connect(database_url(), autocommit=True)
     conn.execute(SCHEMA)
+    if _update_extension(conn):
+        conn.close()
+        _restart()
+        conn = psycopg.connect(database_url(), autocommit=True)
     return conn
+
+
+def _update_extension(conn: psycopg.Connection) -> bool:
+    installed, available = conn.execute(
+        "SELECT e.extversion, a.default_version FROM pg_extension e "
+        "JOIN pg_available_extensions a ON a.name = e.extname WHERE e.extname = 'pg_pinecone'"
+    ).fetchone()
+    if installed == available:
+        return False
+    try:
+        conn.execute("ALTER EXTENSION pg_pinecone UPDATE")
+    except psycopg.Error as e:
+        log(f"pg_pinecone is {installed} in the database and {available} on the server; could not update it: {e}", style="bold")
+        return False
+    log(f"✓ Updated pg_pinecone {installed} → {available}", style="green")
+    return True
+
+
+def _restart() -> None:
+    if "PGP_SEARCH_DATABASE_URL" in os.environ:
+        log("Restart Postgres so pg_pinecone's background worker loads the new version; `remote on` needs it.", style="bold")
+        return
+    with spinner("Restarting Postgres to load the new pg_pinecone worker"):
+        _docker("restart", CONTAINER)
+        for _ in range(120):
+            if _can_connect():
+                return
+            time.sleep(0.5)
+    raise PgpError(f"Postgres did not come back after the restart; see `docker logs {CONTAINER}`.")
 
 
 _shared: psycopg.Connection | None = None

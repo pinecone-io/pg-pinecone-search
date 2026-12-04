@@ -80,6 +80,7 @@ The vector part is plain pgvector SQL, served by pg_pinecone's index. On a few t
 ## Where things live
 
 - Postgres runs in the Docker container `pgp-search`, listening only on `127.0.0.1:54329`, with data in the `pgp-search-data` volume.
+- **Upgrading pg_pinecone:** a newer pgp-search may use a newer pg_pinecone image, but an existing container keeps its old image. Run `pgp-search down`, which keeps your data. The next command starts the new image, updates the extension and restarts Postgres once.
 - **Bring your own Postgres:** set `PGP_SEARCH_DATABASE_URL` to a PostgreSQL 17 or 18 server with pgvector and pg_pinecone. For `remote on`, add `shared_preload_libraries = 'pg_pinecone'` to its `postgresql.conf` and restart it.
 
 ## Develop

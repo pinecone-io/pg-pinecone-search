@@ -39,7 +39,7 @@ diff for each.
    access.
    - If Postgres is managed (RDS, Cloud SQL, Neon, Supabase, ...) or older than 17, stop and tell
      me. Do not attempt an upgrade or a workaround.
-   - Docker dev setup: switch the image to pineconeteam/pg_pinecone:0.13.0-pg17, or the -pg18
+   - Docker dev setup: switch the image to pineconeteam/pg_pinecone:0.14.0-pg17, or the -pg18
      tag to match the current major. It is the pgvector image plus pg_pinecone, so existing data
      volumes of the same major keep working.
    - Otherwise: install a release archive from

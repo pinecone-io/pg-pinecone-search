@@ -7,10 +7,11 @@ import time
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 
 from .term import log, spinner
 
-IMAGE = "pineconeteam/pg_pinecone:0.13.0-pg17"
+IMAGE = "pineconeteam/pg_pinecone:0.14.0-pg17"
 CONTAINER = "pgp-search"
 VOLUME = "pgp-search-data"
 PORT = 54329
@@ -129,11 +130,33 @@ def connect() -> psycopg.Connection:
     ensure_running()
     conn = psycopg.connect(database_url(), autocommit=True)
     conn.execute(SCHEMA)
+    _refresh_collation(conn)
     if _update_extension(conn):
         conn.close()
         _restart()
         conn = psycopg.connect(database_url(), autocommit=True)
     return conn
+
+
+def _refresh_collation(conn: psycopg.Connection) -> None:
+    name, stale = conn.execute(
+        "SELECT datname, datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid) "
+        "FROM pg_database WHERE datname = current_database()"
+    ).fetchone()
+    if not stale:
+        return
+    if "PGP_SEARCH_DATABASE_URL" in os.environ:
+        log(
+            f"Database {name} was created with another glibc collation version. Run REINDEX TABLE sources, "
+            f"REINDEX TABLE pages and ALTER DATABASE {name} REFRESH COLLATION VERSION.",
+            style="bold",
+        )
+        return
+    with spinner("Rebuilding text indexes for the new image's collation"):
+        conn.execute("REINDEX TABLE sources")
+        conn.execute("REINDEX TABLE pages")
+        conn.execute(sql.SQL("ALTER DATABASE {} REFRESH COLLATION VERSION").format(sql.Identifier(name)))
+    log("✓ Rebuilt text indexes for the new image's collation", style="green")
 
 
 def _update_extension(conn: psycopg.Connection) -> bool:

@@ -82,3 +82,10 @@ def test_obsidian_vault_reads_every_note_and_skips_settings():
 def test_obsidian_wikilinks_become_plain_text(note, link_text):
     page = next(p for p in sources.folder_pages(str(VAULT)).pages if p.location.endswith(note))
     assert link_text in page.content
+
+
+def test_split_frontmatter_keeps_description():
+    page = "---\ntitle: Setup\ndescription: 'How to install the CLI on a laptop.'\ntags: [a]\n---\n# Setup\nbody"
+    assert sources.split_frontmatter(page, "f") == ("Setup", "How to install the CLI on a laptop.\n\n# Setup\nbody")
+    assert sources.split_frontmatter("---\nsummary: Short one\n---\nbody", "f") == ("f", "Short one\n\nbody")
+    assert sources.split_frontmatter("---\ndescription: >\n  folded\n---\nbody", "f") == ("f", "body")

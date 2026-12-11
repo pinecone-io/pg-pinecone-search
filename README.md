@@ -11,7 +11,7 @@ Use it to:
 
 ## Quick start
 
-Requires Docker and [uv](https://docs.astral.sh/uv/). Without a [Pinecone API key](https://app.pinecone.io), embeddings run locally ([embedders](docs/guide.md#no-api-key)).
+Requires Docker and [uv](https://docs.astral.sh/uv/). Without a [Pinecone API key](https://app.pinecone.io), embeddings run locally ([embedders](docs/guide.md#no-api-key)). Each search loads the local model first: about half a second for the default model, about 5 seconds for the larger ones.
 
 ```bash
 uv tool install git+https://github.com/pinecone-io/pg-pinecone-search

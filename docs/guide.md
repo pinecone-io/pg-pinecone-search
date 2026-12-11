@@ -17,7 +17,7 @@
 ## Sources
 
 - **Docs sites:** pass the site root (`https://nextjs.org/docs`) and pgp-search finds its `llms.txt` and follows nested index files. A whole site can be hundreds of pages and several minutes of embedding, so try `--max-pages 50` first.
-- **Folders:** every `.md`/`.mdx` file in every subfolder, skipping hidden folders and `node_modules`. Obsidian `[[wikilinks]]` become plain text.
+- **Folders:** every `.md`/`.mdx` file in every subfolder, skipping hidden folders and `node_modules`. Obsidian `[[wikilinks]]` become plain text. A `description:` (or `summary:`) line in the frontmatter is indexed with the page.
 
 ## API key
 
@@ -27,12 +27,14 @@ The first `add` takes your key from `PINECONE_API_KEY` in a `.env` file in the c
 
 With no key found, the first `add` embeds on your machine with a static [model2vec](https://github.com/MinishLab/model2vec) model. No PyTorch, no extra install.
 
-| `--embedder` | Model | Download | Notes |
-|---|---|---|---|
-| `pinecone` | `llama-text-embed-v2`, 1024-d | none | Default when a key is found. |
-| `local` | [`potion-retrieval-32M`](https://huggingface.co/minishlab/potion-retrieval-32M), 512-d | about 130 MB | Default without a key. Embeds thousands of chunks per second on CPU. |
-| `granite` | [`granite-embedding-small-english-r2`](https://huggingface.co/ibm-granite/granite-embedding-small-english-r2), 384-d | about 100 MB | Better ranking. Fast on a GPU (Apple or NVIDIA), slow on CPU. Needs the `local` extra. |
-| `gemma` | [`embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2), 768-d | about 1.5 GB | Also indexes folder images (`.png`, `.jpg`, `.webp`, `.gif`). Needs the `local` extra. |
+| `--embedder` | Model | Download | Startup per search | Notes |
+|---|---|---|---|---|
+| `pinecone` | `llama-text-embed-v2`, 1024-d | none | none (one API call) | Default when a key is found. |
+| `local` | [`potion-retrieval-32M`](https://huggingface.co/minishlab/potion-retrieval-32M), 512-d | about 130 MB | about 0.5 s | Default without a key. Embeds thousands of chunks per second on CPU. |
+| `granite` | [`granite-embedding-small-english-r2`](https://huggingface.co/ibm-granite/granite-embedding-small-english-r2), 384-d | about 100 MB | about 5 s | Better ranking. Fast on a GPU (Apple or NVIDIA), slow on CPU. Needs the `local` extra. |
+| `gemma` | [`embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2), 768-d | about 1.5 GB | about 7 s | Also indexes folder images (`.png`, `.jpg`, `.webp`, `.gif`). Needs the `local` extra. |
+
+Each `search` is a new process that loads its model before the query runs. For `granite` and `gemma`, most of that time is importing PyTorch; the query itself takes milliseconds. `pgp-search ui` loads the model once and keeps it. Times are from an Apple Silicon Mac with the model already downloaded.
 
 ```bash
 uv tool install --force 'pgp-search[local] @ git+https://github.com/pinecone-io/pg-pinecone-search'
@@ -40,6 +42,7 @@ pgp-search add ~/path/to/notes --embedder granite
 ```
 
 - The `local` extra installs PyTorch (about 850 MB on macOS).
+- `PGP_SEARCH_DEVICE` picks where `granite` and `gemma` run (`cpu`, `mps`, `cuda`); the default is the GPU when there is one. `PGP_SEARCH_BATCH_SIZE` sets how many chunks are embedded at once (default 32 for `granite`, 16 for `gemma`). If embedding runs out of memory, lower it or use `PGP_SEARCH_DEVICE=cpu`.
 - A database keeps its embedder once something is indexed. To switch: `pgp-search down --delete-data`, then add your sources again.
 - `--rerank` and `remote on` need a key.
 

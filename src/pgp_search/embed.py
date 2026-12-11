@@ -1,5 +1,6 @@
 import functools
 import importlib.util
+import os
 
 import psycopg
 
@@ -79,13 +80,13 @@ def _encode_documents(kind: str, rows: list[tuple[int, str, str, str | None]]) -
         return list(model.encode([f"{heading}\n\n{body}" for _, heading, body, _ in rows], normalize=True))
     if kind == "granite":
         texts = [f"{heading}\n\n{body}" for _, heading, body, _ in rows]
-        return list(model.encode(texts, batch_size=32, normalize_embeddings=True))
+        return list(model.encode(texts, batch_size=_batch_size(32), normalize_embeddings=True))
 
     vectors: list = [None] * len(rows)
     texts = [(i, f"title: {heading} | text: {body}") for i, (_, heading, body, image) in enumerate(rows) if not image]
     images = [(i, image) for i, (_, _, _, image) in enumerate(rows) if image]
     if texts:
-        encoded = model.encode([t for _, t in texts], batch_size=16, normalize_embeddings=True)
+        encoded = model.encode([t for _, t in texts], batch_size=_batch_size(16), normalize_embeddings=True)
         for (i, _), v in zip(texts, encoded):
             vectors[i] = v
     if images:
@@ -120,21 +121,42 @@ def local_model(kind: str = "local"):
         from model2vec import StaticModel
 
         log(f"Loading {name} ({DOWNLOAD[kind]} to download the first time) ...", style="dim")
-        return _load(name, lambda: StaticModel.from_pretrained(name))
+        return _load(name, lambda: StaticModel.from_pretrained(name, force_download=False))
     try:
         import torch
         from sentence_transformers import SentenceTransformer
     except ImportError:
         raise PgpError(f"This database uses the {kind} embedder, which needs the [local] extra:\n  {INSTALL_HINT}") from None
     log(f"Loading {name} ({DOWNLOAD[kind]} to download the first time) ...", style="dim")
+    device = os.environ.get("PGP_SEARCH_DEVICE") or None
     if kind == "gemma":
         return _load(
             name,
-            lambda: SentenceTransformer(
-                name, config_kwargs={"audio_config": None}, model_kwargs={"torch_dtype": torch.float32}
+            lambda: _sentence_transformer(
+                SentenceTransformer,
+                name,
+                device=device,
+                config_kwargs={"audio_config": None},
+                model_kwargs={"torch_dtype": torch.float32},
             ),
         )
-    return _load(name, lambda: SentenceTransformer(name))
+    return _load(name, lambda: _sentence_transformer(SentenceTransformer, name, device=device))
+
+
+def _sentence_transformer(cls, name: str, **kwargs):
+    try:
+        return cls(name, local_files_only=True, **kwargs)
+    except OSError:
+        return cls(name, **kwargs)
+
+
+def _batch_size(default: int) -> int:
+    value = os.environ.get("PGP_SEARCH_BATCH_SIZE", "")
+    if not value:
+        return default
+    if not value.isdigit() or int(value) < 1:
+        raise PgpError(f"PGP_SEARCH_BATCH_SIZE must be a positive whole number, not {value!r}.")
+    return int(value)
 
 
 def _load(name: str, loader):

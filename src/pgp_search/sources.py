@@ -264,6 +264,9 @@ def split_frontmatter(text: str, fallback: str) -> tuple[str, str]:
             front, text = text[3:end], text[end + 4:].lstrip("-\n")
             m = re.search(r"^title:\s*['\"]?(.+?)['\"]?\s*$", front, re.M)
             title = m.group(1) if m else None
+            m = re.search(r"^(?:description|summary):\s*['\"]?(.+?)['\"]?\s*$", front, re.M)
+            if m and m.group(1) not in ("|", ">", "|-", ">-"):
+                text = f"{m.group(1)}\n\n{text}"
     if not title:
         m = re.search(r"^#\s+(.+)$", text, re.M)
         title = m.group(1).strip() if m else fallback

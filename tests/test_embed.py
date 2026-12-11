@@ -210,7 +210,9 @@ def test_preload_skips_pinecone(monkeypatch):
 
 def test_local_model_loads_potion_with_model2vec(monkeypatch):
     loaded = []
-    fake = types.SimpleNamespace(StaticModel=types.SimpleNamespace(from_pretrained=lambda name: loaded.append(name) or "m"))
+    fake = types.SimpleNamespace(
+        StaticModel=types.SimpleNamespace(from_pretrained=lambda name, **kw: loaded.append((name, kw)) or "m")
+    )
     monkeypatch.setitem(sys.modules, "model2vec", fake)
     monkeypatch.setitem(sys.modules, "torch", None)
     monkeypatch.setattr(embed, "log", lambda *a, **k: None)
@@ -219,7 +221,7 @@ def test_local_model_loads_potion_with_model2vec(monkeypatch):
         assert embed.local_model("local") == "m"
     finally:
         embed.local_model.cache_clear()
-    assert loaded == ["minishlab/potion-retrieval-32M"]
+    assert loaded == [("minishlab/potion-retrieval-32M", {"force_download": False})]
 
 
 class GatedRepoError(Exception):
@@ -255,3 +257,25 @@ def test_missing_extra_names_install_command(monkeypatch):
             embed.local_model("granite")
     finally:
         embed.local_model.cache_clear()
+
+
+def test_batch_size_from_environment(monkeypatch):
+    assert embed._batch_size(16) == 16
+    monkeypatch.setenv("PGP_SEARCH_BATCH_SIZE", "4")
+    assert embed._batch_size(16) == 4
+    monkeypatch.setenv("PGP_SEARCH_BATCH_SIZE", "0")
+    with pytest.raises(db.PgpError):
+        embed._batch_size(16)
+
+
+def test_sentence_transformer_tries_the_cache_first():
+    calls = []
+
+    def model(name, **kwargs):
+        calls.append(kwargs)
+        if kwargs.get("local_files_only"):
+            raise OSError("not cached")
+        return "m"
+
+    assert embed._sentence_transformer(model, "x", device="cpu") == "m"
+    assert calls == [{"local_files_only": True, "device": "cpu"}, {"device": "cpu"}]
